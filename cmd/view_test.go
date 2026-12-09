@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -657,4 +658,98 @@ func TestView_BaseRetarget(t *testing.T) {
 			assert.Equal(t, string(catalog), string(after))
 		})
 	}
+}
+
+// mockWorktrees mocks a repository whose current worktree holds b2, while b1
+// and the trunk are checked out in other worktrees. It returns those two paths.
+func mockWorktrees(t *testing.T) (b1Path, trunkPath string) {
+	t.Helper()
+	base := t.TempDir()
+	trunkPath = filepath.Join(base, "repo")
+	b1Path = filepath.Join(base, "repo-b1")
+	current := filepath.Join(base, "repo-b2")
+	restore := git.SetOps(&git.MockOps{
+		RootDirFn:    func() (string, error) { return current, nil },
+		CommonDirFn:  func() (string, error) { return filepath.Join(trunkPath, ".git"), nil },
+		IsAncestorFn: func(string, string) (bool, error) { return true, nil },
+		WorktreesFn: func() ([]git.Worktree, error) {
+			return []git.Worktree{
+				{Path: trunkPath, Branch: "main"},
+				{Path: b1Path, Branch: "b1"},
+				{Path: current, Branch: "b2"},
+			}, nil
+		},
+	})
+	t.Cleanup(restore)
+	return b1Path, trunkPath
+}
+
+var worktreeStack = &stack.Stack{
+	Trunk:    stack.BranchRef{Branch: "main"},
+	Branches: []stack.BranchRef{{Branch: "b1"}, {Branch: "b2"}, {Branch: "b3"}},
+}
+
+func TestViewShort_ShowsOtherWorktrees(t *testing.T) {
+	b1Path, trunkPath := mockWorktrees(t)
+	cfg, outR, errR := config.NewTestConfig()
+
+	require.NoError(t, viewShort(cfg, worktreeStack, "b2"))
+
+	output, _ := commandOutput(t, cfg, outR, errR)
+	assert.Equal(t, "├ b3\n"+
+		"» b2 (current)\n"+
+		"├ b1 (worktree: "+b1Path+")\n"+
+		"└ main (worktree: "+trunkPath+")\n", output)
+}
+
+func TestViewFullStatic_ShowsOtherWorktrees(t *testing.T) {
+	b1Path, trunkPath := mockWorktrees(t)
+	cfg, outR, errR := config.NewTestConfig()
+	cfg.NonInteractive = true
+	setTestRepo(cfg)
+	cfg.GitHubClientOverride = &github.MockClient{}
+
+	require.NoError(t, viewFullStatic(cfg, worktreeStack, "b2"))
+
+	output, _ := commandOutput(t, cfg, outR, errR)
+	lines := strings.Split(output, "\n")
+	b1 := -1
+	for i, line := range lines {
+		if strings.HasPrefix(line, "○ b1") {
+			b1 = i
+		}
+	}
+	require.GreaterOrEqual(t, b1, 0, output)
+	assert.Equal(t, "│ worktree: "+b1Path, lines[b1+1])
+	assert.Contains(t, output, "└ main (worktree: "+trunkPath+")\n")
+	assert.Equal(t, 2, strings.Count(output, "worktree: "))
+}
+
+func TestViewJSON_Worktree(t *testing.T) {
+	b1Path, _ := mockWorktrees(t)
+	cfg, outR, errR := config.NewTestConfig()
+
+	require.NoError(t, viewJSON(cfg, worktreeStack, "b2", false))
+
+	output, _ := commandOutput(t, cfg, outR, errR)
+	var got viewJSONOutput
+	require.NoError(t, json.Unmarshal([]byte(output), &got))
+	require.Len(t, got.Branches, 3)
+	assert.Equal(t, b1Path, got.Branches[0].Worktree)
+	assert.Equal(t, 1, strings.Count(output, `"worktree"`), "omitted for branches not held elsewhere")
+}
+
+// Locations only annotate the view, so it still renders when they cannot be read.
+func TestViewShort_WorktreeLookupFails(t *testing.T) {
+	restore := git.SetOps(&git.MockOps{
+		IsAncestorFn: func(string, string) (bool, error) { return true, nil },
+		WorktreesFn:  func() ([]git.Worktree, error) { return nil, assert.AnError },
+	})
+	defer restore()
+	cfg, outR, errR := config.NewTestConfig()
+
+	require.NoError(t, viewShort(cfg, worktreeStack, "b2"))
+
+	output, _ := commandOutput(t, cfg, outR, errR)
+	assert.Equal(t, "├ b3\n» b2 (current)\n├ b1\n└ main\n", output)
 }

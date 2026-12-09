@@ -134,13 +134,14 @@ them, branch on exit codes instead.
 ```
 trunk           string
 currentBranch   string
-branches[]      name, head, base, isCurrent, isMerged, isQueued, needsRebase
+branches[]      name, head, base, isCurrent, isMerged, isQueued, needsRebase, worktree
 branches[].pr   number, url, state ("OPEN" | "MERGED" | "QUEUED"); absent when no PR exists
 ```
 
 `base` is the saved SHA of the parent branch that this branch was last known to contain. It may be
 older than the parent's current tip. `needsRebase` is true when the current parent tip is no longer
-an ancestor of the branch.
+an ancestor of the branch. `worktree` is the absolute path of another worktree that has the branch
+checked out. It is absent when the branch is checked out here or nowhere.
 
 ## Exit codes
 

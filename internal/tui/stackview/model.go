@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/github/gh-stack/internal/stack"
 	"github.com/github/gh-stack/internal/tui/shared"
+	"github.com/github/gh-stack/internal/worktree"
 )
 
 // keyMap defines the key bindings for the stack view.
@@ -65,6 +66,7 @@ var keys = keyMap{
 type Model struct {
 	nodes       []BranchNode
 	trunk       stack.BranchRef
+	trunkTree   *worktree.Checkout // other worktree holding the trunk, if any
 	version     string
 	stackNumber int
 	stackURL    string
@@ -119,6 +121,20 @@ func New(nodes []BranchNode, trunk stack.BranchRef, version string, stackNumber 
 // WithStackURL attaches the optional web destination to the stack header.
 func (m Model) WithStackURL(url string) Model {
 	m.stackURL = url
+	return m
+}
+
+// WithWorktrees marks the branches, including the trunk, that are checked out
+// in another worktree so the view shows where.
+func (m Model) WithWorktrees(checkouts map[string]worktree.Checkout) Model {
+	for i := range m.nodes {
+		if wt, ok := checkouts[m.nodes[i].Ref.Branch]; ok {
+			m.nodes[i].Worktree = &wt
+		}
+	}
+	if wt, ok := checkouts[m.trunk.Branch]; ok {
+		m.trunkTree = &wt
+	}
 	return m
 }
 
@@ -233,6 +249,7 @@ func toBranchNodeData(node BranchNode) shared.BranchNodeData {
 		Deletions:        node.Deletions,
 		CommitsExpanded:  node.CommitsExpanded,
 		FilesExpanded:    node.FilesExpanded,
+		Worktree:         node.Worktree,
 		ShowCurrentLabel: true,
 	}
 }
@@ -416,7 +433,7 @@ func (m Model) View() string {
 	}
 
 	// Trunk
-	shared.RenderTrunk(&b, m.trunk.Branch)
+	shared.RenderTrunk(&b, m.trunk.Branch, m.trunkTree, m.width)
 
 	content := b.String()
 

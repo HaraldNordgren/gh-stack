@@ -16,6 +16,7 @@ import (
 	ghapi "github.com/github/gh-stack/internal/github"
 	"github.com/github/gh-stack/internal/stack"
 	"github.com/github/gh-stack/internal/tui/stackview"
+	"github.com/github/gh-stack/internal/worktree"
 	"github.com/spf13/cobra"
 )
 
@@ -38,8 +39,9 @@ Status icons:
   ○  PR open
   ⚠  Needs rebase
 
-The current branch is highlighted. Use --short for a compact one-line-per-branch
-view, or --json for machine-readable output.`,
+The current branch is highlighted. A branch that is checked out in another
+worktree shows that worktree's path. Use --short for a compact
+one-line-per-branch view, or --json for machine-readable output.`,
 		Example: `  # Show the stack (default interactive view)
   $ gh stack view
 
@@ -160,6 +162,8 @@ func viewShort(cfg *config.Config, s *stack.Stack, currentBranch string) error {
 		cfg.Outf("%s\n", cfg.ColorBold("Stack "+cfg.StackLink(s.Number)))
 	}
 
+	checkouts := otherCheckouts()
+
 	for i := len(s.Branches) - 1; i >= 0; i-- {
 		b := s.Branches[i]
 		merged := b.IsMerged()
@@ -177,18 +181,49 @@ func viewShort(cfg *config.Config, s *stack.Stack, currentBranch string) error {
 
 		indicator := branchStatusIndicator(cfg, s, b)
 		prSuffix := shortPRSuffix(cfg, b, repoHost, repoOwner, repoName)
+		treeSuffix := worktreeSuffix(cfg, checkouts, b.Branch)
 		if b.Branch == currentBranch {
 			cfg.Outf("» %s%s%s %s\n", cfg.ColorBold(b.Branch), indicator, prSuffix, cfg.ColorAccent("(current)"))
 		} else if merged {
-			cfg.Outf("│ %s%s%s\n", cfg.ColorGray(b.Branch), indicator, prSuffix)
+			cfg.Outf("│ %s%s%s%s\n", cfg.ColorGray(b.Branch), indicator, prSuffix, treeSuffix)
 		} else if queued {
-			cfg.Outf("│ %s%s%s\n", cfg.ColorWarning(b.Branch), indicator, prSuffix)
+			cfg.Outf("│ %s%s%s%s\n", cfg.ColorWarning(b.Branch), indicator, prSuffix, treeSuffix)
 		} else {
-			cfg.Outf("├ %s%s%s\n", b.Branch, indicator, prSuffix)
+			cfg.Outf("├ %s%s%s%s\n", b.Branch, indicator, prSuffix, treeSuffix)
 		}
 	}
-	cfg.Outf("└ %s\n", s.Trunk.Branch)
+	cfg.Outf("└ %s%s\n", s.Trunk.Branch, worktreeSuffix(cfg, checkouts, s.Trunk.Branch))
 	return nil
+}
+
+// otherCheckouts finds the branches checked out in other worktrees. Locations
+// only annotate the view, so a failed lookup shows none.
+func otherCheckouts() map[string]worktree.Checkout {
+	checkouts, _ := worktree.OtherCheckouts()
+	return checkouts
+}
+
+// worktreeLocation describes the other worktree that has branch checked out,
+// or returns "" when there is none.
+func worktreeLocation(checkouts map[string]worktree.Checkout, branch string) string {
+	wt, ok := checkouts[branch]
+	if !ok {
+		return ""
+	}
+	location := "worktree: " + wt.Path
+	if wt.Prunable {
+		location += " (prunable)"
+	}
+	return location
+}
+
+// worktreeSuffix formats worktreeLocation for the end of a branch line.
+func worktreeSuffix(cfg *config.Config, checkouts map[string]worktree.Checkout, branch string) string {
+	location := worktreeLocation(checkouts, branch)
+	if location == "" {
+		return ""
+	}
+	return " " + cfg.ColorGray("("+location+")")
 }
 
 // branchStatusIndicator returns a colored status icon for a branch:
@@ -232,6 +267,7 @@ type viewJSONBranch struct {
 	IsMerged    bool        `json:"isMerged"`
 	IsQueued    bool        `json:"isQueued"`
 	NeedsRebase bool        `json:"needsRebase"`
+	Worktree    string      `json:"worktree,omitempty"`
 	PR          *viewJSONPR `json:"pr,omitempty"`
 }
 
@@ -251,6 +287,7 @@ func viewJSON(cfg *config.Config, s *stack.Stack, currentBranch string, retarget
 	if retargeted {
 		bottom = s.FirstActiveBranchIndex()
 	}
+	checkouts := otherCheckouts()
 
 	for i, b := range s.Branches {
 		jb := viewJSONBranch{
@@ -260,6 +297,7 @@ func viewJSON(cfg *config.Config, s *stack.Stack, currentBranch string, retarget
 			IsCurrent: b.Branch == currentBranch,
 			IsMerged:  b.IsMerged(),
 			IsQueued:  b.IsQueued(),
+			Worktree:  checkouts[b.Branch].Path,
 		}
 
 		// Check if the branch needs rebasing (base not ancestor of branch).
@@ -329,7 +367,9 @@ func viewFullTUI(cfg *config.Config, s *stack.Stack, currentBranch string, prDet
 		reversed[len(nodes)-1-i] = n
 	}
 
-	model := stackview.New(reversed, s.Trunk, Version, s.Number).WithStackURL(cfg.StackURL(s.Number))
+	model := stackview.New(reversed, s.Trunk, Version, s.Number).
+		WithStackURL(cfg.StackURL(s.Number)).
+		WithWorktrees(otherCheckouts())
 
 	finalModel, err := runFullScreenTUI(cfg, model, tea.WithMouseAllMotion())
 	if err != nil {
@@ -372,6 +412,8 @@ func viewFullStatic(cfg *config.Config, s *stack.Stack, currentBranch string) er
 		fmt.Fprintf(&buf, "%s\n\n", cfg.ColorBold("Stack "+cfg.StackLink(s.Number)))
 	}
 
+	checkouts := otherCheckouts()
+
 	for i := len(s.Branches) - 1; i >= 0; i-- {
 		b := s.Branches[i]
 
@@ -408,6 +450,10 @@ func viewFullStatic(cfg *config.Config, s *stack.Stack, currentBranch string) er
 
 		fmt.Fprintf(&buf, "%s %s %s%s\n", bullet, branchName, indicator, prInfo)
 
+		if location := worktreeLocation(checkouts, b.Branch); location != "" {
+			fmt.Fprintf(&buf, "│ %s\n", cfg.ColorGray(location))
+		}
+
 		commits, err := git.Log(b.Branch, 1)
 		if err == nil && len(commits) > 0 {
 			c := commits[0]
@@ -422,7 +468,7 @@ func viewFullStatic(cfg *config.Config, s *stack.Stack, currentBranch string) er
 		fmt.Fprintf(&buf, "│\n")
 	}
 
-	fmt.Fprintf(&buf, "└ %s\n", s.Trunk.Branch)
+	fmt.Fprintf(&buf, "└ %s%s\n", s.Trunk.Branch, worktreeSuffix(cfg, checkouts, s.Trunk.Branch))
 
 	return runPager(cfg, buf.String())
 }

@@ -166,6 +166,8 @@ gh stack view [flags]
 
 Shows all branches in the stack, their ordering, PR links, and the most recent commit with a relative timestamp. Output is piped through a pager (respects `GIT_PAGER`, `PAGER`, or defaults to `less -R`).
 
+A branch checked out in another worktree, including the trunk, is shown with that worktree's absolute path. With `--json`, each such stack branch has a `worktree` field.
+
 **Examples:**
 
 ```sh

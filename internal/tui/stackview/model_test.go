@@ -2,12 +2,14 @@ package stackview
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/github/gh-stack/internal/git"
 	ghapi "github.com/github/gh-stack/internal/github"
 	"github.com/github/gh-stack/internal/stack"
+	"github.com/github/gh-stack/internal/worktree"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -533,4 +535,46 @@ func TestBuildHeaderConfig_ShowsStackNumber(t *testing.T) {
 		assert.NotContains(t, line.Label, "Stack #")
 		assert.Empty(t, line.URL)
 	}
+}
+
+func TestWithWorktrees_ShowsLocations(t *testing.T) {
+	nodes := makeNodes("b2", "b1")
+	for i := range nodes {
+		nodes[i].IsLinear = true
+	}
+	m := New(nodes, testTrunk, "0.0.1", 0).WithWorktrees(map[string]worktree.Checkout{
+		"b1":        {Path: "/src/repo-b1"},
+		"main":      {Path: "/src/repo"},
+		"unrelated": {Path: "/src/repo-unrelated"},
+	})
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
+
+	view := updated.(Model).View()
+
+	assert.Contains(t, view, "├ b1\n│  worktree: /src/repo-b1\n")
+	assert.Contains(t, view, "└ main  (worktree: /src/repo)")
+	assert.Equal(t, 2, strings.Count(view, "worktree: "), "only stack branches held elsewhere are located")
+}
+
+func TestMouseClick_FilesToggleBelowWorktreeLine(t *testing.T) {
+	nodes := makeNodes("b1")
+	nodes[0].FilesChanged = []git.FileDiffStat{{Path: "a.go", Additions: 1}}
+	m := New(nodes, testTrunk, "0.0.1", 0).WithWorktrees(map[string]worktree.Checkout{"b1": {Path: "/src/repo-b1"}})
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
+	m = updated.(Model)
+	click := func(row int) {
+		updated, _ := m.Update(tea.MouseMsg{
+			Action: tea.MouseActionPress,
+			Button: tea.MouseButtonLeft,
+			X:      5,
+			Y:      m.headerHeight() + row,
+		})
+		m = updated.(Model)
+	}
+
+	click(1)
+	assert.False(t, m.nodes[0].FilesExpanded, "the worktree line is not a toggle")
+
+	click(2)
+	assert.True(t, m.nodes[0].FilesExpanded, "the files toggle sits one line lower")
 }

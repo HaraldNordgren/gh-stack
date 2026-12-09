@@ -11,6 +11,7 @@ import (
 	"github.com/github/gh-stack/internal/git"
 	ghapi "github.com/github/gh-stack/internal/github"
 	"github.com/github/gh-stack/internal/stack"
+	"github.com/github/gh-stack/internal/worktree"
 )
 
 // BranchNodeData is the interface for branch data that can be rendered.
@@ -27,6 +28,10 @@ type BranchNodeData struct {
 	Deletions       int
 	CommitsExpanded bool
 	FilesExpanded   bool
+
+	// Worktree, when non-nil, is the other worktree that has this branch
+	// checked out. It adds a location line below the branch name.
+	Worktree *worktree.Checkout
 
 	// ShowCurrentLabel controls whether "(current)" is appended and accent
 	// styling is used for the current branch. View sets this true; Modify
@@ -112,6 +117,10 @@ func RenderNode(b *strings.Builder, node BranchNodeData, isFocused bool, width i
 		RenderBranchLine(b, node, connector, connStyle, nil) // annotation already on PR line
 	} else {
 		RenderBranchHeader(b, node, isFocused, connStyle, annotation)
+	}
+
+	if node.Worktree != nil {
+		RenderWorktree(b, *node.Worktree, connector, connStyle, width)
 	}
 
 	if len(node.FilesChanged) > 0 {
@@ -234,6 +243,38 @@ func renderBranchName(node BranchNodeData) string {
 	return NormalBranchStyle.Render(name)
 }
 
+// minWorktreePathWidth keeps enough of a truncated path to identify the worktree.
+const minWorktreePathWidth = 20
+
+// RenderWorktree renders the line locating a branch checked out in another worktree.
+func RenderWorktree(b *strings.Builder, wt worktree.Checkout, connector string, connStyle lipgloss.Style, width int) {
+	b.WriteString(connStyle.Render(connector))
+	b.WriteString("  ")
+	b.WriteString(worktreeLabel(wt, width-3, false))
+	b.WriteString("\n")
+}
+
+// worktreeLabel formats a worktree location to fit maxWidth columns. A path
+// that is too long loses its start, because its end names the worktree.
+func worktreeLabel(wt worktree.Checkout, maxWidth int, parenthesized bool) string {
+	prefix, suffix := "worktree: ", ""
+	if wt.Prunable {
+		suffix = " (prunable)"
+	}
+	if parenthesized {
+		prefix, suffix = "("+prefix, suffix+")"
+	}
+	maxPath := maxWidth - len(prefix) - len(suffix)
+	if maxPath < minWorktreePathWidth {
+		maxPath = minWorktreePathWidth
+	}
+	path := []rune(wt.Path)
+	if len(path) > maxPath {
+		path = append([]rune("…"), path[len(path)-maxPath+1:]...)
+	}
+	return WorktreeLabelStyle.Render(prefix) + WorktreePathStyle.Render(string(path)) + WorktreeLabelStyle.Render(suffix)
+}
+
 // RenderFiles renders the files toggle and optionally expanded file list.
 func RenderFiles(b *strings.Builder, node BranchNodeData, connector string, connStyle lipgloss.Style, width int) {
 	b.WriteString(connStyle.Render(connector))
@@ -327,6 +368,9 @@ func NodeLineCount(node BranchNodeData) int {
 	if node.PR != nil {
 		lines++ // branch + diff stats line below PR header
 	}
+	if node.Worktree != nil {
+		lines++ // worktree location
+	}
 	if len(node.FilesChanged) > 0 {
 		lines++ // files toggle
 		if node.FilesExpanded {
@@ -343,10 +387,15 @@ func NodeLineCount(node BranchNodeData) int {
 	return lines
 }
 
-// RenderTrunk renders the trunk line.
-func RenderTrunk(b *strings.Builder, trunkBranch string) {
+// RenderTrunk renders the trunk line. wt, when non-nil, is the other worktree
+// that has the trunk checked out.
+func RenderTrunk(b *strings.Builder, trunkBranch string, wt *worktree.Checkout, width int) {
 	b.WriteString(ConnectorStyle.Render("└ "))
 	b.WriteString(TrunkStyle.Render(trunkBranch))
+	if wt != nil {
+		b.WriteString("  ")
+		b.WriteString(worktreeLabel(*wt, width-4-len([]rune(trunkBranch)), true))
+	}
 	b.WriteString("\n")
 }
 
@@ -481,15 +530,15 @@ func FilesToggleLineOffset(node BranchNodeData) int {
 	if node.PR != nil {
 		offset++
 	}
+	if node.Worktree != nil {
+		offset++
+	}
 	return offset
 }
 
 // CommitToggleLineOffset returns the line offset from node start to the commits toggle.
 func CommitToggleLineOffset(node BranchNodeData) int {
-	offset := 1
-	if node.PR != nil {
-		offset++
-	}
+	offset := FilesToggleLineOffset(node)
 	if len(node.FilesChanged) > 0 {
 		offset++
 		if node.FilesExpanded {

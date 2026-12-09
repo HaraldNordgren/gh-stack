@@ -39,6 +39,10 @@ var (
 	CommitSubjectStyle = lipgloss.NewStyle().Foreground(ColorText)
 	CommitTimeStyle    = lipgloss.NewStyle().Foreground(ColorTextMuted)
 
+	// Worktree location
+	WorktreeLabelStyle = lipgloss.NewStyle().Foreground(ColorTextMuted)
+	WorktreePathStyle  = lipgloss.NewStyle().Foreground(ColorText)
+
 	// Connector lines
 	ConnectorStyle        = lipgloss.NewStyle().Foreground(ColorBorder)
 	ConnectorDashedStyle  = lipgloss.NewStyle().Foreground(ColorYellow)

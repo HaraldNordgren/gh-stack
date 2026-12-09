@@ -7,6 +7,7 @@ import (
 	"github.com/github/gh-stack/internal/git"
 	ghapi "github.com/github/gh-stack/internal/github"
 	"github.com/github/gh-stack/internal/stack"
+	"github.com/github/gh-stack/internal/worktree"
 )
 
 // BranchNode holds all display data for a single branch in the stack.
@@ -20,6 +21,7 @@ type BranchNode struct {
 	PR           *ghapi.PRDetails
 	Additions    int
 	Deletions    int
+	Worktree     *worktree.Checkout // other worktree holding this branch, if any
 
 	// UI state
 	CommitsExpanded bool

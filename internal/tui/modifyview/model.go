@@ -1401,7 +1401,7 @@ func (m Model) View() string {
 		annotation := nodeAnnotation(m.nodes[i], ei)
 		shared.RenderNode(&b, nodeData, isFocused, m.width, annotation)
 	}
-	shared.RenderTrunk(&b, m.trunk.Branch)
+	shared.RenderTrunk(&b, m.trunk.Branch, nil, m.width)
 
 	// Count fixed bottom lines (always visible, not scrollable).
 	// The bottom section always has 2 lines: one for contextual info
