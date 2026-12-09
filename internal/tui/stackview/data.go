@@ -44,14 +44,19 @@ func LoadBranchNodes(cfg *config.Config, s *stack.Stack, currentBranch string, p
 	type branchInput struct {
 		ref        stack.BranchRef
 		baseBranch string
+		remoteBase string // remote-tracking ref for baseBranch, set only for the trunk
 		isCurrent  bool
 	}
+	remoteTrunk := remoteTrackingRef(s.Trunk.Branch)
 	inputs := make([]branchInput, len(s.Branches))
 	for i, b := range s.Branches {
 		inputs[i] = branchInput{
 			ref:        b,
 			baseBranch: s.ActiveBaseBranch(b.Branch),
 			isCurrent:  b.Branch == currentBranch,
+		}
+		if inputs[i].baseBranch == s.Trunk.Branch {
+			inputs[i].remoteBase = remoteTrunk
 		}
 	}
 
@@ -84,14 +89,7 @@ func LoadBranchNodes(cfg *config.Config, s *stack.Stack, currentBranch string, p
 				node.IsLinear = isAncestor
 			}
 
-			// Use the merge-base (fork point) as the diff anchor so that we
-			// only show changes introduced on this branch. Without this, a
-			// diverged base (e.g. local main ahead of the branch's fork point)
-			// would inflate the diff with unrelated files.
-			diffBase := inp.baseBranch
-			if mb, err := git.MergeBase(inp.baseBranch, inp.ref.Branch); err == nil {
-				diffBase = mb
-			}
+			diffBase := diffAnchor(inp.baseBranch, inp.remoteBase, inp.ref.Branch)
 
 			// Fetch commit range
 			if commits, err := git.LogRange(diffBase, inp.ref.Branch); err == nil {
@@ -131,4 +129,46 @@ func LoadBranchNodes(cfg *config.Config, s *stack.Stack, currentBranch string, p
 	wg.Wait()
 
 	return nodes
+}
+
+// remoteTrackingRef returns the remote-tracking ref for a branch, or "" when
+// its remote cannot be determined.
+func remoteTrackingRef(branch string) string {
+	remote, err := git.ResolveRemote(branch)
+	if err != nil || remote == "" {
+		return ""
+	}
+	return "refs/remotes/" + remote + "/" + branch
+}
+
+// diffAnchor returns the commit a branch's changes are measured from.
+//
+// That is the merge-base (fork point) with its base, so that we only show
+// changes introduced on the branch. Diffing against the base directly would
+// let a diverged base (e.g. local main ahead of the branch's fork point)
+// inflate the diff with unrelated files.
+//
+// remoteBase, when set, is the remote-tracking ref for base. A local trunk
+// only moves on sync and rebase, so it can sit behind the commit the branch
+// was actually built on. Its merge-base with the branch is then the stale
+// trunk tip, and every upstream commit since would be counted as the branch's
+// own. The remote-tracking ref is kept current by fetches, so when it yields
+// a fork point that descends from the local one, that is the real fork point.
+func diffAnchor(base, remoteBase, branch string) string {
+	anchor, err := git.MergeBase(base, branch)
+	if err != nil {
+		return base
+	}
+	if remoteBase == "" {
+		return anchor
+	}
+
+	remoteAnchor, err := git.MergeBase(remoteBase, branch)
+	if err != nil || remoteAnchor == "" || remoteAnchor == anchor {
+		return anchor
+	}
+	if isNewer, err := git.IsAncestor(anchor, remoteAnchor); err == nil && isNewer {
+		return remoteAnchor
+	}
+	return anchor
 }

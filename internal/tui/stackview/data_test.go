@@ -1,6 +1,7 @@
 package stackview
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/github/gh-stack/internal/config"
@@ -222,4 +223,157 @@ func TestLoadBranchNodes_ShowsOpenPRDetails(t *testing.T) {
 	require.Len(t, nodes, 1)
 	require.NotNil(t, nodes[0].PR, "OPEN PR should be shown")
 	assert.Equal(t, 50, nodes[0].PR.Number)
+}
+
+func TestLoadBranchNodes_TrunkDiffAnchor(t *testing.T) {
+	const remoteTrunk = "refs/remotes/origin/main"
+
+	tests := []struct {
+		name string
+		// remoteErr is returned when resolving the trunk's remote.
+		remoteErr error
+		// remoteAnchor is the merge-base of the remote-tracking trunk and the
+		// branch; remoteAnchorErr simulates a missing remote-tracking ref.
+		remoteAnchor    string
+		remoteAnchorErr error
+		// remoteDescends reports whether remoteAnchor descends from the
+		// merge-base with the local trunk.
+		remoteDescends bool
+		want           string
+	}{
+		{
+			// Local main was never fast-forwarded, but the branch was rebased
+			// onto the fetched trunk. Measuring from local main would count
+			// every upstream commit since as the branch's own.
+			name:           "stale local trunk uses the remote-tracking fork point",
+			remoteAnchor:   "remote-fork",
+			remoteDescends: true,
+			want:           "remote-fork",
+		},
+		{
+			name:         "local trunk ahead of the remote keeps the local fork point",
+			remoteAnchor: "remote-fork",
+			want:         "local-fork",
+		},
+		{
+			name:         "trunk in sync with the remote",
+			remoteAnchor: "local-fork",
+			want:         "local-fork",
+		},
+		{
+			name:            "missing remote-tracking ref keeps the local fork point",
+			remoteAnchorErr: assert.AnError,
+			want:            "local-fork",
+		},
+		{
+			name:      "unresolved remote keeps the local fork point",
+			remoteErr: assert.AnError,
+			want:      "local-fork",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &stack.Stack{
+				Trunk:    stack.BranchRef{Branch: "main"},
+				Branches: []stack.BranchRef{{Branch: "feature"}},
+			}
+
+			var logBase, diffBase string
+			restore := git.SetOps(&git.MockOps{
+				ResolveRemoteFn: func(branch string) (string, error) {
+					assert.Equal(t, "main", branch)
+					return "origin", tt.remoteErr
+				},
+				MergeBaseFn: func(a, b string) (string, error) {
+					assert.Equal(t, "feature", b)
+					switch a {
+					case "main":
+						return "local-fork", nil
+					case remoteTrunk:
+						assert.NoError(t, tt.remoteErr, "remote-tracking ref must not be consulted without a remote")
+						return tt.remoteAnchor, tt.remoteAnchorErr
+					}
+					t.Errorf("unexpected merge-base of %q and %q", a, b)
+					return "", assert.AnError
+				},
+				IsAncestorFn: func(ancestor, descendant string) (bool, error) {
+					if ancestor == "local-fork" && descendant == tt.remoteAnchor {
+						return tt.remoteDescends, nil
+					}
+					return true, nil
+				},
+				LogRangeFn: func(base, head string) ([]git.CommitInfo, error) {
+					logBase = base
+					return nil, nil
+				},
+				DiffStatFilesFn: func(base, head string) ([]git.FileDiffStat, error) {
+					diffBase = base
+					return nil, nil
+				},
+			})
+			defer restore()
+
+			cfg, outW, errW := config.NewTestConfig()
+			defer outW.Close()
+			defer errW.Close()
+			cfg.GitHubClientOverride = &ghapi.MockClient{}
+
+			nodes := LoadBranchNodes(cfg, s, "feature", nil)
+
+			require.Len(t, nodes, 1)
+			assert.Equal(t, tt.want, diffBase, "file stats anchor")
+			assert.Equal(t, tt.want, logBase, "commit list anchor")
+		})
+	}
+}
+
+func TestLoadBranchNodes_RemoteTrunkOnlyAnchorsTrunkBasedBranches(t *testing.T) {
+	// The remote-tracking trunk is only relevant to branches stacked directly
+	// on the trunk. A branch stacked on another branch is measured from that
+	// branch alone.
+	s := &stack.Stack{
+		Trunk: stack.BranchRef{Branch: "main"},
+		Branches: []stack.BranchRef{
+			{Branch: "bottom"},
+			{Branch: "top"},
+		},
+	}
+
+	var mu sync.Mutex
+	mergeBases := map[string][]string{}
+	diffBases := map[string]string{}
+	restore := git.SetOps(&git.MockOps{
+		MergeBaseFn: func(a, b string) (string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			mergeBases[b] = append(mergeBases[b], a)
+			if a == "refs/remotes/origin/main" {
+				return "remote-fork", nil
+			}
+			return a + "-fork", nil
+		},
+		IsAncestorFn: func(a, b string) (bool, error) { return true, nil },
+		LogRangeFn:   func(a, b string) ([]git.CommitInfo, error) { return nil, nil },
+		DiffStatFilesFn: func(base, head string) ([]git.FileDiffStat, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			diffBases[head] = base
+			return nil, nil
+		},
+	})
+	defer restore()
+
+	cfg, outW, errW := config.NewTestConfig()
+	defer outW.Close()
+	defer errW.Close()
+	cfg.GitHubClientOverride = &ghapi.MockClient{}
+
+	nodes := LoadBranchNodes(cfg, s, "top", nil)
+
+	require.Len(t, nodes, 2)
+	assert.Equal(t, []string{"main", "refs/remotes/origin/main"}, mergeBases["bottom"])
+	assert.Equal(t, "remote-fork", diffBases["bottom"])
+	assert.Equal(t, []string{"bottom"}, mergeBases["top"])
+	assert.Equal(t, "bottom-fork", diffBases["top"])
 }
